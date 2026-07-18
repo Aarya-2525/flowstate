@@ -11,9 +11,15 @@ MODEL = "gemma3"  # ollama pull gemma3
 
 
 async def query_gemma(prompt: str, max_tokens: int = 200) -> str:
-    """Send a prompt to local Gemma via Ollama. Returns raw text."""
+    """Send a prompt to local Gemma via Ollama. Returns raw text.
+
+    connect=2s: when Ollama is down, a firewalled port can swallow the
+    connect attempt until the full timeout — 20s of dead air before the
+    fallback kicked in. Generation (read) still gets 60s once connected.
+    """
     try:
-        async with httpx.AsyncClient(timeout=20.0) as client:
+        timeout = httpx.Timeout(connect=2.0, read=60.0, write=10.0, pool=5.0)
+        async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.post(OLLAMA_URL, json={
                 "model": MODEL,
                 "prompt": prompt,

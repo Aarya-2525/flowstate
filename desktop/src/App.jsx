@@ -42,6 +42,12 @@ export default function App() {
   useEffect(() => {
     window.flowstate?.getMode?.().then(m => m && setMode(m));
     window.flowstate?.getShortcut?.().then(s => s && setShortcut(s));
+    // If the requested combo is held by another app, main registers a fallback
+    const off = window.flowstate?.onShortcutChanged?.(({ actual }) => actual && setShortcut(actual));
+    return () => off?.();
+  }, []);
+
+  useEffect(() => {
     window.flowstate?.getAiSettings?.().then(s => s && setAiSettings(s));
     window.flowstate?.getPermissions?.().then(p => p && setPerms(p));
     window.flowstate?.getAiStatus?.().then(s => s && setAiStatus(s));

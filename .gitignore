@@ -38,3 +38,15 @@ desktop.ini
 .env.development.local
 .env.test.local
 .env.production.local
+
+# AI-assistant local files (not part of the product)
+.claude/
+PLAN.md
+
+# FlowState runtime data (indexed personal content — never commit)
+desktop/backend/chroma_data/
+desktop/backend/flowstate.db
+*.db
+
+# Rust build artifacts
+desktop/backend/native/**/target/

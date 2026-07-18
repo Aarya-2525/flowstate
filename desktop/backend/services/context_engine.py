@@ -38,7 +38,7 @@ async def update_context(data: dict):
     }
 
     # Persist to DB
-    async with await get_db() as db:
+    async with get_db() as db:
         await db.execute(
             "INSERT INTO contexts (id, app_name, window_title, text_snippet, session_id, created_at, expires_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
