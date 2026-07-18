@@ -1,69 +1,104 @@
 """
-AI Engine — Local inference layer.
-Currently a stub that returns intelligent fallback responses.
-Will integrate Google AI Edge + Gemma models in Phase 5.
+AI Engine — local inference layer.
+
+Order of preference:
+  1. Local Gemma via Ollama (with RAG context from indexed documents)
+  2. Structured stub fallback when Ollama isn't running
 """
-
 from services.storage import save_conversation
-
-
-# Model state
-_model_loaded = False
-_model = None
+from services.gemma_engine import query_gemma
+from services.vector_store import search_documents
+from services.knowledge_graph import facts_for_prompt
 
 
 async def query_local_ai(prompt: str, context: dict = None) -> dict:
-    """
-    Process an AI query locally.
-    Phase 1: Returns structured fallback responses.
-    Phase 5: Will use Gemma for real inference.
-    """
+    """Answer a query using local LLM + retrieved document context."""
     if not prompt.strip():
         return {"response": "Please provide a query.", "model": "none"}
 
-    # Build context-aware prompt
-    context_str = ""
+    # RAG: pull relevant chunks from indexed documents
+    retrieved = []
+    try:
+        retrieved = await search_documents(prompt, limit=4)
+    except Exception:
+        pass  # vector store empty/unavailable — proceed without context
+
+    context_block = ""
+    if retrieved:
+        snippets = "\n---\n".join(
+            f"[{r['filename']}] {r['text'][:600]}" for r in retrieved if r["score"] > 0.2
+        )
+        if snippets:
+            context_block = f"\nRelevant excerpts from the user's local files:\n{snippets}\n"
+
+    # Knowledge graph: facts about people/projects/dates named in the prompt
+    facts = []
+    try:
+        facts = await facts_for_prompt(prompt)
+        if facts:
+            context_block += "\nKnown facts from the user's knowledge graph:\n" + "\n".join(f"- {f}" for f in facts) + "\n"
+    except Exception:
+        pass
+
+    app_context = ""
     if context:
-        context_str = f" (Context: {context.get('app_name', 'Unknown')} — {context.get('text_snippet', '')[:200]})"
+        app_context = f"\nThe user is currently in: {context.get('app_name', 'Unknown')}. " \
+                      f"Recent text: {str(context.get('text_snippet', ''))[:200]}"
 
-    # Stub response — will be replaced with Gemma inference
-    response = _generate_stub_response(prompt, context_str)
+    full_prompt = (
+        "You are FlowState, a local privacy-first desktop assistant. "
+        "Answer concisely and helpfully. If document excerpts are provided, use them "
+        "and mention which file the answer came from.\n"
+        f"{context_block}{app_context}\n\nUser question: {prompt}\n\nAnswer:"
+    )
 
-    # Save to conversation history
+    try:
+        response = await query_gemma(full_prompt, max_tokens=400)
+        model = "gemma3 (local)"
+        offline = False
+    except RuntimeError:
+        response = _generate_stub_response(prompt, retrieved, facts)
+        model = "stub (Ollama offline)"
+        offline = True
+
     context_id = context.get("id") if context else None
-    await save_conversation(context_id, prompt, response, model="stub-v0.1")
+    await save_conversation(context_id, prompt, response, model=model)
 
     return {
         "response": response,
-        "model": "stub-v0.1",
-        "offline": True,
-        "context_used": bool(context),
+        "model": model,
+        "offline": offline,
+        "sources": [{"file": r["filename"], "score": r["score"]} for r in retrieved],
+        "context_used": bool(retrieved or context),
     }
 
 
-def _generate_stub_response(prompt: str, context: str = "") -> str:
-    """Generate a structured fallback response."""
-    prompt_lower = prompt.lower()
-
-    if any(kw in prompt_lower for kw in ["help", "what can you do", "commands"]):
+def _generate_stub_response(prompt: str, retrieved: list[dict], facts: list[str] | None = None) -> str:
+    """Fallback when Ollama isn't running. Still useful: returns matching
+    documents and knowledge-graph facts."""
+    if facts:
+        fact_lines = "\n".join(f"• {f}" for f in facts)
+        doc_lines = ""
+        if retrieved:
+            doc_lines = "\n\nRelated files:\n" + "\n".join(
+                f"• {r['filename']} (relevance {r['score']:.0%})" for r in retrieved[:3])
         return (
-            "🔥 FlowState Commands:\n"
-            "• Ask AI — Natural language queries (processed locally)\n"
-            "• View Context — See what I understand about your current work\n"
-            "• Clipboard History — Access recent clipboard items\n"
-            "• Quick Note — Capture a thought instantly\n"
-            "• Calculator — Quick math\n"
-            "• Settings — Configure FlowState behavior\n\n"
-            "Tip: Type anything and press Enter to ask me!"
+            f"From your knowledge graph:\n\n{fact_lines}{doc_lines}\n\n"
+            f"(Ollama offline — start it for full AI answers.)"
         )
-    elif any(kw in prompt_lower for kw in ["summarize", "summary", "tldr"]):
-        return f"📋 I'll summarize your content once the Gemma model is loaded.{context}\n\n[AI Engine: Awaiting model integration — Phase 5]"
-    elif any(kw in prompt_lower for kw in ["write", "draft", "compose"]):
-        return f"✍️ I'll help you write that once inference is active.{context}\n\n[AI Engine: Awaiting model integration — Phase 5]"
-    else:
+    if retrieved:
+        lines = "\n".join(
+            f"• {r['filename']} (relevance {r['score']:.0%}): {r['text'][:150]}…"
+            for r in retrieved[:3]
+        )
         return (
-            f"💡 Received: \"{prompt}\"\n\n"
-            f"FlowState AI is running in stub mode (Phase 1).\n"
-            f"Local Gemma inference will be available in Phase 5.\n"
-            f"All queries are stored locally and never sent to the cloud."
+            f"Ollama is not running, so I can't generate an answer — but semantic search "
+            f"found these relevant files:\n\n{lines}\n\n"
+            f"Start Ollama (`ollama serve` + `ollama pull gemma3`) for full AI answers."
         )
+    return (
+        f"Received: \"{prompt}\"\n\n"
+        "Ollama is not running and no indexed documents matched. "
+        "Start Ollama (`ollama serve`, then `ollama pull gemma3`) to enable local AI, "
+        "and index folders in Settings to enable semantic search."
+    )

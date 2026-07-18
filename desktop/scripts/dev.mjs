@@ -24,10 +24,13 @@ async function main() {
     {
       stdio: 'inherit',
       shell: process.platform === 'win32',
-      env: {
-        ...process.env,
-        FLOWSTATE_DEV_URL: devUrl,
-      },
+      env: (() => {
+        const env = { ...process.env, FLOWSTATE_DEV_URL: devUrl };
+        // If inherited (e.g. launched from an Electron-based tool), this makes
+        // the electron binary run as plain Node and the app fails to boot.
+        delete env.ELECTRON_RUN_AS_NODE;
+        return env;
+      })(),
     }
   );
 

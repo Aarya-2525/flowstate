@@ -13,19 +13,97 @@ const TYPE_CONFIG = {
   decision: { bg: 'linear-gradient(135deg,#fb7185,#e11d48)', emoji: '⚖️', label: 'Decision support' },
 };
 
+function fmtSize(n) {
+  if (!n) return '';
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+  return `${n} B`;
+}
+
+/* App-style colors + badge per file type */
+const FILE_STYLES = {
+  pdf:  { bg: 'linear-gradient(135deg,#ff6b6b,#d63031)', badge: 'PDF' },   // red — Acrobat
+  pptx: { bg: 'linear-gradient(135deg,#ff9f43,#d35400)', badge: 'P' },     // orange — PowerPoint
+  ppt:  { bg: 'linear-gradient(135deg,#ff9f43,#d35400)', badge: 'P' },
+  xlsx: { bg: 'linear-gradient(135deg,#2ecc71,#1e7e34)', badge: 'X' },     // green — Excel
+  xls:  { bg: 'linear-gradient(135deg,#2ecc71,#1e7e34)', badge: 'X' },
+  csv:  { bg: 'linear-gradient(135deg,#2ecc71,#1e7e34)', badge: 'X' },
+  docx: { bg: 'linear-gradient(135deg,#3b8bff,#1b4f9c)', badge: 'W' },     // blue — Word
+  doc:  { bg: 'linear-gradient(135deg,#3b8bff,#1b4f9c)', badge: 'W' },
+  md:   { bg: 'linear-gradient(135deg,#a78bfa,#6c3fd1)', badge: 'MD' },    // purple — Obsidian
+  txt:  { bg: 'linear-gradient(135deg,#95a5a6,#5d6d7e)', badge: 'TXT' },
+  html: { bg: 'linear-gradient(135deg,#1abc9c,#0e6655)', badge: '<>' },
+  htm:  { bg: 'linear-gradient(135deg,#1abc9c,#0e6655)', badge: '<>' },
+  png:  { bg: 'linear-gradient(135deg,#fd79a8,#c2185b)', badge: 'IMG' },
+  jpg:  { bg: 'linear-gradient(135deg,#fd79a8,#c2185b)', badge: 'IMG' },
+  jpeg: { bg: 'linear-gradient(135deg,#fd79a8,#c2185b)', badge: 'IMG' },
+};
+const FILE_STYLE_DEFAULT = { bg: 'linear-gradient(135deg,#95a5a6,#5d6d7e)', badge: '📄' };
+
+function fileStyle(name) {
+  const ext = (name.split('.').pop() || '').toLowerCase();
+  return FILE_STYLES[ext] || FILE_STYLE_DEFAULT;
+}
+
+/* Human hint: WHY is this file suggested */
+function sourceHint(f) {
+  switch (f.source) {
+    case 'name':     return f.via ? `matches “${f.via}”` : 'file name match';
+    case 'fuzzy':    return f.via ? `close match: “${f.via}”` : 'close name match';
+    case 'folder':   return f.via ? `from ${f.via}/ folder` : 'folder match';
+    case 'type':     return f.via ? `recent .${f.via}` : 'recent file of this type';
+    case 'recent':   return 'recently modified';
+    case 'graph':    return f.via ? `linked: ${f.via} · knowledge graph` : 'knowledge graph';
+    case 'semantic': return 'similar content';
+    default:         return '';
+  }
+}
+
+const ROWS_COLLAPSED = 3;
+const ROWS_EXPANDED = 8;
+
+function heightFor(files, expanded) {
+  const n = files?.length || 0;
+  if (!n) return 170;
+  const rows = Math.min(n, expanded ? ROWS_EXPANDED : ROWS_COLLAPSED);
+  const showMore = !expanded && n > ROWS_COLLAPSED ? 34 : 0;
+  return 92 + rows * 48 + showMore + 16;
+}
+
 export default function Overlay() {
   const [suggestion, setSuggestion] = useState(null);
   const [visible, setVisible] = useState(false);
   const [accepted, setAccepted] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     const cleanup = window.flowstateOverlay?.onSuggestion((data) => {
+      setLoading(false);
       setAccepted(false);
+      setExpanded(false);
       setSuggestion(data);
       setVisible(true);
     });
-    return () => cleanup?.();
+    const cleanupLoading = window.flowstateOverlay?.onLoading(() => {
+      setSuggestion(null);
+      setVisible(false);
+      setLoading(true);
+    });
+    return () => { cleanup?.(); cleanupLoading?.(); };
   }, []);
+
+  const showMore = () => {
+    setExpanded(true);
+    window.flowstateOverlay?.resize(heightFor(suggestion?.files, true));
+  };
+
+  const acceptFile = (file) => {
+    if (accepted) return;
+    setAccepted(true);
+    window.flowstateOverlay?.accept({ text: file.path, type: 'file' });
+    setTimeout(() => { setVisible(false); setSuggestion(null); }, 900);
+  };
 
   useEffect(() => {
     if (!visible) return;
@@ -62,7 +140,35 @@ export default function Overlay() {
   const intent = suggestion?.intent || (suggestion?.type ? String(suggestion.type) : '');
 
   return (
-    <div style={{ width: '100%', height: '100%', background: 'transparent', padding: '12px' }}>
+    <div style={{ width: '100%', height: '100%', background: 'transparent', padding: loading ? 0 : '12px' }}>
+      {/* Loading orb: instant "FlowState heard you" signal while analysis runs */}
+      <AnimatePresence>
+        {loading && !visible && (
+          <motion.div
+            key="orb"
+            initial={{ opacity: 0, scale: 0.6 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.6 }}
+            style={{
+              width: '100%', height: '100%',
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+            }}
+          >
+            <motion.div
+              animate={{ scale: [1, 1.15, 1], boxShadow: [
+                '0 0 12px 2px rgba(255,140,56,0.45)',
+                '0 0 22px 6px rgba(255,140,56,0.75)',
+                '0 0 12px 2px rgba(255,140,56,0.45)',
+              ] }}
+              transition={{ duration: 1.1, repeat: Infinity, ease: 'easeInOut' }}
+              style={{
+                width: 26, height: 26, borderRadius: '50%',
+                background: 'radial-gradient(circle at 35% 35%, #ffb347, #ff8c38 60%, #ff6010)',
+              }}
+            />
+          </motion.div>
+        )}
+      </AnimatePresence>
       <AnimatePresence>
         {visible && suggestion && (
           <motion.div
@@ -101,38 +207,90 @@ export default function Overlay() {
               </div>
             </div>
 
-            {/* Card body */}
-            <motion.div
-              onClick={handleAccept}
-              whileHover={{ backgroundColor: 'rgba(255,255,255,0.04)' }}
-              whileTap={{ scale: 0.98 }}
-              style={{ padding: '10px 14px 12px', display: 'flex', alignItems: 'center', gap: 12, cursor: 'pointer' }}
-            >
-              {/* Icon */}
-              <div style={{
-                width: 42, height: 42, borderRadius: 11, flexShrink: 0,
-                background: cfg.bg, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 20
-              }}>
-                {accepted ? '✓' : cfg.emoji}
-              </div>
+            {/* File list variant: 3 rows + show more */}
+            {suggestion.files?.length ? (
+              <div style={{ padding: '8px 10px 10px' }}>
+                {(expanded ? suggestion.files.slice(0, ROWS_EXPANDED) : suggestion.files.slice(0, ROWS_COLLAPSED)).map((f) => (
+                  <motion.div
+                    key={f.path}
+                    onClick={() => acceptFile(f)}
+                    whileHover={{ backgroundColor: 'rgba(255,255,255,0.06)' }}
+                    whileTap={{ scale: 0.98 }}
+                    style={{
+                      display: 'flex', alignItems: 'center', gap: 10, padding: '7px 10px',
+                      borderRadius: 10, cursor: 'pointer', height: 48, boxSizing: 'border-box',
+                    }}
+                  >
+                    <div style={{
+                      width: 34, height: 34, borderRadius: 9, flexShrink: 0,
+                      background: fileStyle(f.name).bg,
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      fontSize: 10.5, fontWeight: 800, color: '#fff', letterSpacing: '0.3px',
+                    }}>
+                      {accepted ? '✓' : fileStyle(f.name).badge}
+                    </div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 12.5, fontWeight: 600, color: '#e8e8f0', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {f.name}
+                      </div>
+                      <div style={{ fontSize: 10.5, color: 'rgba(255,255,255,0.35)', marginTop: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {fmtSize(f.size)}{sourceHint(f) ? ` · ${sourceHint(f)}` : ''}
+                      </div>
+                    </div>
+                    <div style={{ fontSize: 11.5, fontWeight: 600, color: '#ff8c38', flexShrink: 0 }}>
+                      Attach →
+                    </div>
+                  </motion.div>
+                ))}
 
-              {/* Text */}
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontSize: 13.5, fontWeight: 600, color: '#e8e8f0', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  {accepted ? 'Done!' : suggestion.title}
-                </div>
-                <div style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.4)', marginTop: 2 }}>
-                  {accepted ? 'Copied to clipboard (paste into the app)' : (suggestion.subtitle || suggestion.rationale)}
-                </div>
+                {!expanded && suggestion.files.length > ROWS_COLLAPSED && (
+                  <motion.button
+                    onClick={showMore}
+                    whileHover={{ backgroundColor: 'rgba(255,255,255,0.07)' }}
+                    style={{
+                      width: '100%', marginTop: 4, padding: '7px 0', borderRadius: 9, border: 'none',
+                      cursor: 'pointer', background: 'rgba(255,255,255,0.04)',
+                      color: 'rgba(255,255,255,0.55)', fontSize: 11.5, fontWeight: 600,
+                    }}
+                  >
+                    Show {suggestion.files.length - ROWS_COLLAPSED} more ▾
+                  </motion.button>
+                )}
               </div>
-
-              {/* Action */}
-              {!accepted && (
-                <div style={{ fontSize: 12, fontWeight: 600, color: '#ff8c38', whiteSpace: 'nowrap', flexShrink: 0 }}>
-                  {suggestion.action_label} →
+            ) : (
+              /* Single-card variant (calendar / rewrite / smartreply / …) */
+              <motion.div
+                onClick={handleAccept}
+                whileHover={{ backgroundColor: 'rgba(255,255,255,0.04)' }}
+                whileTap={{ scale: 0.98 }}
+                style={{ padding: '10px 14px 12px', display: 'flex', alignItems: 'center', gap: 12, cursor: 'pointer' }}
+              >
+                {/* Icon */}
+                <div style={{
+                  width: 42, height: 42, borderRadius: 11, flexShrink: 0,
+                  background: cfg.bg, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 20
+                }}>
+                  {accepted ? '✓' : cfg.emoji}
                 </div>
-              )}
-            </motion.div>
+
+                {/* Text */}
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 13.5, fontWeight: 600, color: '#e8e8f0', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {accepted ? 'Done!' : suggestion.title}
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.4)', marginTop: 2 }}>
+                    {accepted ? 'Copied to clipboard (paste into the app)' : (suggestion.subtitle || suggestion.rationale)}
+                  </div>
+                </div>
+
+                {/* Action */}
+                {!accepted && (
+                  <div style={{ fontSize: 12, fontWeight: 600, color: '#ff8c38', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                    {suggestion.action_label} →
+                  </div>
+                )}
+              </motion.div>
+            )}
 
             {/* Loading bar on accept */}
             <AnimatePresence>

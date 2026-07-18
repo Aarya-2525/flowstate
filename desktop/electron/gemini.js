@@ -76,7 +76,10 @@ const SYSTEM_PROMPT = [
 
 // ─── Main Export ─────────────────────────────────────────────────────────────
 
-export async function geminiAnalyze({ apiKey, model, text, appName, context }) {
+export async function geminiAnalyze({ apiKey, model, text, appName, context, retries = 3, timeoutMs = 20000 }) {
+  // retries/timeoutMs: the live suggestion path passes retries=0 + short
+  // timeout — retry backoff (2s+4s sleeps) made overlays take 20-30s on
+  // free-tier 429s. The settings "Test API" button keeps full retries.
   const m = model || 'gemini-1.5-flash';
   const url = `${GEMINI_API_BASE}/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
@@ -96,21 +99,31 @@ export async function geminiAnalyze({ apiKey, model, text, appName, context }) {
     },
   };
 
-  // Retry up to 3 times with exponential backoff for 429 / 503
-  const MAX_RETRIES = 3;
+  const MAX_ATTEMPTS = Math.max(1, retries + 1);
   let lastErr = null;
 
-  for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     if (attempt > 0) {
       // Exponential backoff: 2s, 4s
       await sleep(2000 * attempt);
     }
 
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    let res;
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: ctrl.signal,
+      });
+    } catch (e) {
+      clearTimeout(timer);
+      lastErr = new Error(e?.name === 'AbortError' ? `Gemini timed out after ${timeoutMs}ms` : String(e?.message || e));
+      continue;
+    }
+    clearTimeout(timer);
 
     // Success path
     if (res.ok) {
